@@ -92,22 +92,43 @@ Both assets share the same configuration and output format.
 
 ### Configuration
 
-**Parameter:**
+**Parameters:**
 - `days` (int, default: 30): Number of days to analyze
+- `deployments` (list[str], default: []): List of Dagster Cloud deployment names to query
+  - Empty list (default) = automatically discover and query ALL active deployments (including branch deployments)
+  - Specify deployment names to query specific deployments (e.g., ["data-eng-prod", "data-eng-staging"])
+  - Only applies to `run_concurrency_stats_graphql`
 
-**To override the default:**
-When materializing the asset in the UI, you can provide a config like:
+**To override the defaults:**
+
+Query all active deployments for 60 days (default behavior):
 ```yaml
 days: 60
 ```
 
-Or programmatically:
+Query specific deployments only (aggregates runs from specified deployments):
+```yaml
+days: 30
+deployments: ["data-eng-prod", "data-eng-staging"]
+```
+
+Programmatically:
 ```python
 from dagster import materialize
 
+# All active deployments (default)
 materialize(
-    [run_concurrency_stats_graphql],  # or run_concurrency_stats_dagster_instance
+    [run_concurrency_stats_graphql],
     run_config={"ops": {"run_concurrency_stats_graphql": {"config": {"days": 60}}}}
+)
+
+# Specific deployments only
+materialize(
+    [run_concurrency_stats_graphql],
+    run_config={"ops": {"run_concurrency_stats_graphql": {"config": {
+        "days": 30,
+        "deployments": ["data-eng-prod", "data-eng-staging"]
+    }}}}
 )
 ```
 
@@ -122,12 +143,30 @@ materialize(
 - `max_concurrent_runs`: Maximum concurrent runs observed
 
 **Metadata provided:**
+- Total runs analyzed
+- Number of deployments queried (GraphQL version only)
+- Deployment names (GraphQL version only)
 - Median of each percentile across all days
 - Maximum concurrency observed
 - Complete data table with all daily statistics
 
-**How it works:**
-1. Fetches run data from Dagster Cloud GraphQL API (configurable days, up to 5000 runs)
+**How it works (GraphQL version):**
+1. If no deployments specified (default):
+   - Queries Dagster Cloud for all deployments via GraphQL
+   - Filters to active deployments (includes both main and branch deployments)
+   - Iterates through each discovered deployment
+2. If deployments are specified:
+   - Uses the provided deployment names
+3. For each deployment:
+   - Sets the `Dagster-Cloud-Deployment` header to target that deployment
+   - Fetches run data via GraphQL API from that specific deployment
+4. Aggregates runs from all queried deployments into a single dataset
+5. Processes timestamps using pandas
+6. Uses DuckDB SQL to compute concurrency for every 5-second bucket throughout each day
+7. Aggregates daily statistics using percentile functions
+
+**How it works (Instance version):**
+1. Fetches run data directly from the local Dagster instance
 2. Processes timestamps using pandas
 3. Uses DuckDB SQL to compute concurrency for every 5-second bucket throughout each day
 4. Aggregates daily statistics using percentile functions

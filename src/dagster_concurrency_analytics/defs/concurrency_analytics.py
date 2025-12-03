@@ -4,7 +4,7 @@ import os
 import duckdb
 import pandas as pd
 from dagster import AssetExecutionContext, Config, MaterializeResult, MetadataValue, asset
-from dagster._core.storage.dagster_run import DagsterRunStatus, RunsFilter
+from dagster._core.storage.dagster_run import RunsFilter
 from dagster_graphql import DagsterGraphQLClient
 
 
@@ -12,10 +12,23 @@ class ConcurrencyStatsConfig(Config):
     """Configuration for the run_concurrency_stats asset."""
 
     days: int = 30
+    deployments: list[str] = []  # Empty list means all deployments
 
 
 GRAPHQL_URL = os.getenv("DAGSTER_GRAPHQL_URL", "https://your-org.dagster.cloud/graphql")
 GRAPHQL_TOKEN_ENV_VAR = "DAGSTER_CLOUD_API_TOKEN"
+
+
+DEPLOYMENTS_QUERY = """
+query AllDeployments {
+  deployments {
+    agentType
+    deploymentName
+    isBranchDeployment
+    deploymentStatus
+  }
+}
+"""
 
 
 RUNS_QUERY = """
@@ -36,11 +49,11 @@ query RunsQuery($filter: RunsFilter, $limit: Int) {
 @asset(description="Run concurrency percentiles via GraphQL API (requires auth)")
 def run_concurrency_stats_graphql(context: AssetExecutionContext, config: ConcurrencyStatsConfig) -> MaterializeResult:
     """
-    Fetch Dagster runs via GraphQL, then use DuckDB SQL to compute concurrent
-    runs over 5-second buckets and aggregate percentiles.
+    Fetch Dagster runs via GraphQL across multiple deployments, then use DuckDB SQL
+    to compute concurrent runs over 5-second buckets and aggregate percentiles.
 
     Args:
-        config: Configuration object with 'days' parameter (default: 30)
+        config: Configuration object with 'days' (default: 30) and 'deployments' (default: all)
     """
     # --- GraphQL client setup ---
     token = os.environ[GRAPHQL_TOKEN_ENV_VAR]
@@ -64,38 +77,110 @@ def run_concurrency_stats_graphql(context: AssetExecutionContext, config: Concur
         headers=headers,
     )
 
+    # --- Determine which deployments to query ---
+    if not config.deployments:
+        # No deployments specified - query for all deployments
+        context.log.info("No deployments specified - querying for all deployments...")
+        try:
+            deployments_result = client._execute(query=DEPLOYMENTS_QUERY)
+            context.log.info(f"Raw deployments query result: {deployments_result}")
+
+            deployment_list = deployments_result.get("deployments", [])
+            context.log.info(f"Deployment list from result: {deployment_list}")
+
+            # Log all deployments with their details
+            if deployment_list:
+                context.log.info("All deployments found:")
+                for d in deployment_list:
+                    context.log.info(f"  - {d.get('deploymentName')}: status={d.get('deploymentStatus')}, isBranch={d.get('isBranchDeployment')}, agentType={d.get('agentType')}")
+
+            # Filter to only active deployments (including branch deployments)
+            all_deployments = [
+                d["deploymentName"]
+                for d in deployment_list
+                if d.get("deploymentStatus") == "ACTIVE"
+            ]
+
+            context.log.info(f"Found {len(all_deployments)} active deployments: {', '.join(all_deployments) if all_deployments else '(none)'}")
+
+            if not all_deployments:
+                context.log.warning("No active deployments found, will query current deployment from GRAPHQL_URL")
+        except Exception as e:
+            context.log.warning(f"Failed to query deployments: {e}. Will query current deployment from GRAPHQL_URL")
+            all_deployments = []
+    else:
+        # Use the configured list of deployment names
+        all_deployments = config.deployments
+        context.log.info(f"Using configured deployments: {', '.join(all_deployments)}")
+
     # --- Fetch runs for the configured number of days ---
     days_ago_ts = int(
         (datetime.datetime.utcnow() - datetime.timedelta(days=config.days)).timestamp()
     )
 
-    variables = {
-        "filter": {
-            "createdAfter": days_ago_ts,
-        },
-        "limit": 5000,  # adjust / add pagination as needed
-    }
+    all_runs = []
 
-    result = client._execute(query=RUNS_QUERY, variables=variables)
-    runs = result["pipelineRunsOrError"]["results"]
+    # If no specific deployments configured, query current deployment
+    if not all_deployments:
+        context.log.info(f"Fetching runs from current deployment for the last {config.days} days")
+        variables = {
+            "filter": {
+                "createdAfter": days_ago_ts,
+            },
+            "limit": 5000,
+        }
+        result = client._execute(query=RUNS_QUERY, variables=variables)
+        runs = result["pipelineRunsOrError"]["results"]
+        all_runs.extend(runs)
+        context.log.info(f"Fetched {len(runs)} runs from current deployment")
+    else:
+        # Query each deployment separately
+        for deployment in all_deployments:
+            context.log.info(f"Fetching runs for deployment: {deployment}")
 
-    if not runs:
-        # Return empty frame with expected columns so downstream assets don't explode
-        return pd.DataFrame(
-            columns=[
-                "run_date",
-                "_5th_percentile",
-                "_25th_percentile",
-                "_50th_percentile",
-                "_75th_percentile",
-                "_90th_percentile",
-                "_95th_percentile",
-                "max_concurrent_runs",
-            ]
+            # Update headers to target specific deployment
+            deployment_headers = {
+                **headers,
+                "Dagster-Cloud-Deployment": deployment,
+            }
+
+            deployment_client = DagsterGraphQLClient(
+                hostname=hostname,
+                port_number=port,
+                use_https=use_https,
+                headers=deployment_headers,
+            )
+
+            variables = {
+                "filter": {
+                    "createdAfter": days_ago_ts,
+                },
+                "limit": 5000,
+            }
+
+            try:
+                result = deployment_client._execute(query=RUNS_QUERY, variables=variables)
+                runs = result["pipelineRunsOrError"]["results"]
+                all_runs.extend(runs)
+                context.log.info(f"  Fetched {len(runs)} runs from {deployment}")
+            except Exception as e:
+                context.log.warning(f"  Failed to fetch runs from {deployment}: {e}")
+
+    context.log.info(f"Total runs fetched across all deployments: {len(all_runs)}")
+
+    if not all_runs:
+        context.log.warning(f"No run data found for the last {config.days} days")
+        return MaterializeResult(
+            metadata={
+                "total_days_analyzed": MetadataValue.int(0),
+                "row_count": MetadataValue.int(0),
+                "deployments_queried": MetadataValue.int(len(all_deployments) if all_deployments else 0),
+                "note": MetadataValue.text(f"No runs found in the last {config.days} days"),
+            }
         )
 
     # --- Pandas preprocessing ---
-    df = pd.DataFrame(runs)
+    df = pd.DataFrame(all_runs)
 
     # normalize names to match your SQL
     df = df.rename(columns={"runId": "run_id", "startTime": "start_time", "endTime": "end_time"})
@@ -173,6 +258,8 @@ def run_concurrency_stats_graphql(context: AssetExecutionContext, config: Concur
 
         # Log summary information
         context.log.info(f"Analyzed {total_days_analyzed} days of run data (requested: {config.days} days)")
+        context.log.info(f"Total runs analyzed: {len(all_runs)}")
+        context.log.info(f"Deployments queried: {', '.join(all_deployments) if all_deployments else 'default'}")
         context.log.info(f"Median percentiles across all days: p5={median_5th:.1f}, p25={median_25th:.1f}, p50={median_50th:.1f}, p75={median_75th:.1f}, p90={median_90th:.1f}, p95={median_95th:.1f}")
         context.log.info(f"Overall maximum concurrency: {overall_max_concurrency}")
 
@@ -182,6 +269,9 @@ def run_concurrency_stats_graphql(context: AssetExecutionContext, config: Concur
         return MaterializeResult(
             metadata={
                 "total_days_analyzed": MetadataValue.int(total_days_analyzed),
+                "total_runs_analyzed": MetadataValue.int(len(all_runs)),
+                "deployments_queried": MetadataValue.int(len(all_deployments) if all_deployments else 1),
+                "deployment_names": MetadataValue.text(", ".join(all_deployments) if all_deployments else "default"),
                 "median_5th_percentile": MetadataValue.float(float(round(median_5th, 2))),
                 "median_25th_percentile": MetadataValue.float(float(round(median_25th, 2))),
                 "median_50th_percentile": MetadataValue.float(float(round(median_50th, 2))),
@@ -198,6 +288,8 @@ def run_concurrency_stats_graphql(context: AssetExecutionContext, config: Concur
         return MaterializeResult(
             metadata={
                 "total_days_analyzed": MetadataValue.int(0),
+                "total_runs_analyzed": MetadataValue.int(0),
+                "deployments_queried": MetadataValue.int(len(all_deployments) if all_deployments else 0),
                 "row_count": MetadataValue.int(0),
                 "note": MetadataValue.text(f"No runs found in the last {config.days} days"),
             }
@@ -221,7 +313,6 @@ def run_concurrency_stats_dagster_instance(context: AssetExecutionContext, confi
 
     # Calculate the cutoff timestamp
     days_ago = datetime.datetime.utcnow() - datetime.timedelta(days=config.days)
-    days_ago_ts = days_ago.timestamp()
 
     # Query runs from the instance
     context.log.info(f"Fetching runs from local instance for the last {config.days} days")
