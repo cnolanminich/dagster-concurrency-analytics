@@ -1,22 +1,38 @@
 # Dagster Concurrency Analytics
 
-This project analyzes Dagster run concurrency using the Dagster GraphQL API to compute percentile metrics for concurrent runs over 5-second intervals.
+This project analyzes Dagster run concurrency to compute percentile metrics for concurrent runs over 5-second intervals.
 
 ## Overview
 
-The `run_concurrency_stats` asset:
-- Queries Dagster Cloud GraphQL API for runs from the last 30 days
-- Uses DuckDB to analyze concurrency patterns in 5-second buckets
-- Computes daily percentile metrics (5th, 25th, 50th, 75th, 90th, 95th) and max concurrent runs
+This project provides **two assets** for analyzing concurrency:
+
+### 1. `run_concurrency_stats_graphql` - GraphQL API Analysis
+- Queries Dagster Cloud via GraphQL API
+- **Requires authentication** (API token)
+- Use for analyzing Dagster Cloud deployments
+- Can query any accessible Dagster Cloud instance
+
+### 2. `run_concurrency_stats_dagster_instance` - Dagster Instance Analysis
+- Queries the Dagster instance directly
+- **No authentication required**
+- Use for local development and testing
+- Analyzes runs from the current instance
+
+Both assets:
+- Use DuckDB to analyze concurrency patterns in 5-second buckets
+- Compute daily percentile metrics (5th, 25th, 50th, 75th, 90th, 95th) and max concurrent runs
+- Support configurable time periods (default: 30 days)
 
 ## Environment Variables
 
-Set the following environment variables before running:
+**Only required for `run_concurrency_stats_graphql` (GraphQL version):**
 
 ```bash
 export DAGSTER_GRAPHQL_URL="https://your-org.dagster.cloud/graphql"
 export DAGSTER_CLOUD_API_TOKEN="your-api-token"
 ```
+
+**Not required for `run_concurrency_stats_dagster_instance`** - it uses the instance directly.
 
 ## Getting started
 
@@ -72,11 +88,11 @@ Open http://localhost:3000 in your browser to see the project.
 
 ## Asset Details
 
-### `run_concurrency_stats`
+Both assets share the same configuration and output format.
 
-**Description:** Run concurrency percentiles by day over a configurable time period
+### Configuration
 
-**Configuration:**
+**Parameter:**
 - `days` (int, default: 30): Number of days to analyze
 
 **To override the default:**
@@ -89,7 +105,10 @@ Or programmatically:
 ```python
 from dagster import materialize
 
-materialize([run_concurrency_stats], run_config={"ops": {"run_concurrency_stats": {"config": {"days": 60}}}})
+materialize(
+    [run_concurrency_stats_graphql],  # or run_concurrency_stats_dagster_instance
+    run_config={"ops": {"run_concurrency_stats_graphql": {"config": {"days": 60}}}}
+)
 ```
 
 **Returns:** A DataFrame with the following columns:
