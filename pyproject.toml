@@ -1,0 +1,33 @@
+[project]
+name = "dagster_concurrency_analytics"
+requires-python = ">=3.10,<3.14"
+version = "0.1.0"
+dependencies = [
+    "dagster==1.12.3",
+    "duckdb>=1.4.2",
+    "pandas>=2.3.3",
+]
+
+[dependency-groups]
+dev = [
+    "dagster-webserver",
+    "dagster-dg-cli",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+force-include = { "pyproject.toml" = "pyproject.toml" }
+
+[tool.dg]
+directory_type = "project"
+
+[tool.dg.project]
+root_module = "dagster_concurrency_analytics"
+registry_modules = [
+    "dagster_concurrency_analytics.components.*",
+]
+
+

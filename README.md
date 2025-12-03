@@ -1,0 +1,129 @@
+# Dagster Concurrency Analytics
+
+This project analyzes Dagster run concurrency using the Dagster GraphQL API to compute percentile metrics for concurrent runs over 5-second intervals.
+
+## Overview
+
+The `run_concurrency_stats` asset:
+- Queries Dagster Cloud GraphQL API for runs from the last 30 days
+- Uses DuckDB to analyze concurrency patterns in 5-second buckets
+- Computes daily percentile metrics (5th, 25th, 50th, 75th, 90th, 95th) and max concurrent runs
+
+## Environment Variables
+
+Set the following environment variables before running:
+
+```bash
+export DAGSTER_GRAPHQL_URL="https://your-org.dagster.cloud/graphql"
+export DAGSTER_CLOUD_API_TOKEN="your-api-token"
+```
+
+## Getting started
+
+### Installing dependencies
+
+**Option 1: uv**
+
+Ensure [`uv`](https://docs.astral.sh/uv/) is installed following their [official documentation](https://docs.astral.sh/uv/getting-started/installation/).
+
+Create a virtual environment, and install the required dependencies using _sync_:
+
+```bash
+uv sync
+```
+
+Then, activate the virtual environment:
+
+| OS | Command |
+| --- | --- |
+| MacOS | ```source .venv/bin/activate``` |
+| Windows | ```.venv\Scripts\activate``` |
+
+**Option 2: pip**
+
+Install the python dependencies with [pip](https://pypi.org/project/pip/):
+
+```bash
+python3 -m venv .venv
+```
+
+Then activate the virtual environment:
+
+| OS | Command |
+| --- | --- |
+| MacOS | ```source .venv/bin/activate``` |
+| Windows | ```.venv\Scripts\activate``` |
+
+Install the required dependencies:
+
+```bash
+pip install -e ".[dev]"
+```
+
+### Running Dagster
+
+Start the Dagster UI web server:
+
+```bash
+dg dev
+```
+
+Open http://localhost:3000 in your browser to see the project.
+
+## Asset Details
+
+### `run_concurrency_stats`
+
+**Description:** Run concurrency percentiles by day over a configurable time period
+
+**Configuration:**
+- `days` (int, default: 30): Number of days to analyze
+
+**To override the default:**
+When materializing the asset in the UI, you can provide a config like:
+```yaml
+days: 60
+```
+
+Or programmatically:
+```python
+from dagster import materialize
+
+materialize([run_concurrency_stats], run_config={"ops": {"run_concurrency_stats": {"config": {"days": 60}}}})
+```
+
+**Returns:** A DataFrame with the following columns:
+- `run_date`: The date for the analysis
+- `_5th_percentile`: 5th percentile of concurrent runs
+- `_25th_percentile`: 25th percentile of concurrent runs
+- `_50th_percentile`: Median concurrent runs
+- `_75th_percentile`: 75th percentile of concurrent runs
+- `_90th_percentile`: 90th percentile of concurrent runs
+- `_95th_percentile`: 95th percentile of concurrent runs
+- `max_concurrent_runs`: Maximum concurrent runs observed
+
+**Metadata provided:**
+- Median of each percentile across all days
+- Maximum concurrency observed
+- Complete data table with all daily statistics
+
+**How it works:**
+1. Fetches run data from Dagster Cloud GraphQL API (configurable days, up to 5000 runs)
+2. Processes timestamps using pandas
+3. Uses DuckDB SQL to compute concurrency for every 5-second bucket throughout each day
+4. Aggregates daily statistics using percentile functions
+
+## Dependencies
+
+- `dagster`: Orchestration framework
+- `dagster-graphql`: GraphQL client for Dagster API
+- `duckdb`: In-process analytical database for concurrency analysis
+- `pandas`: Data manipulation and analysis
+
+## Learn more
+
+To learn more about this template and Dagster in general:
+
+- [Dagster Documentation](https://docs.dagster.io/)
+- [Dagster University](https://courses.dagster.io/)
+- [Dagster Slack Community](https://dagster.io/slack)
